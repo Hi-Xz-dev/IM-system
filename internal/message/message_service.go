@@ -10,6 +10,8 @@ import (
 	"IM-system/internal/repository"
 )
 
+var ErrMessageIDConflict = errors.New("message ID already used with different content or recipient")
+
 type MessageService struct {
 	messageRepo *repository.MessageRepository
 }
@@ -27,6 +29,12 @@ func (s *MessageService) Persist(
 	ctx context.Context,
 	msg domain.Message,
 ) error {
+	_, _, err := s.PersistOnce(ctx, msg)
+	return err
+}
+
+// PersistOnce returns the canonical message and whether this call inserted it.
+func (s *MessageService) PersistOnce(ctx context.Context, msg domain.Message) (domain.Message, bool, error) {
 	dbMsg := &model.Message{
 		Type:         string(msg.Type),
 		FromID:       msg.From,
@@ -59,17 +67,17 @@ func (s *MessageService) Persist(
 
 	err := s.messageRepo.Create(ctx, dbMsg)
 	if err == nil {
-		return nil // 首次写入成功
+		return msg, true, nil
 	}
 
 	if !errors.Is(err, repository.ErrDuplicateKey) {
-		return fmt.Errorf("persist message: %w", err)
+		return domain.Message{}, false, fmt.Errorf("persist message: %w", err)
 	}
 
 	// 唯一键重复，查询已有消息
 	existing, err := s.messageRepo.FindByMessageID(ctx, dbMsg.MessageID)
 	if err != nil {
-		return fmt.Errorf("find existing message: %w", err)
+		return domain.Message{}, false, fmt.Errorf("find existing message: %w", err)
 	}
 
 	// 核对是不是同一条消息
@@ -78,10 +86,10 @@ func (s *MessageService) Persist(
 		existing.Content != dbMsg.Content ||
 		!sameOptional(existing.ToID, dbMsg.ToID) ||
 		!sameOptional(existing.RoomID, dbMsg.RoomID) {
-		return fmt.Errorf("message ID conflict: %s", dbMsg.MessageID)
+		return domain.Message{}, false, ErrMessageIDConflict
 	}
 
-	return nil // 同一条消息已经落库，重复消费也算成功
+	return toDomainMessage(*existing), false, nil
 }
 
 // 辅助函数 泛型函数
@@ -103,31 +111,34 @@ func toDomainMessages(
 	)
 
 	for _, dbMsg := range dbMessages {
-		msg := domain.Message{
-			ID:           dbMsg.MessageID,
-			Type:         domain.MessageType(dbMsg.Type),
-			From:         dbMsg.FromID,
-			FromNickname: dbMsg.FromNickname,
-			Content:      dbMsg.Content,
-			Time:         dbMsg.CreatedAt,
-		}
+		messages = append(messages, toDomainMessage(dbMsg))
+	}
+	return messages
+}
 
-		if dbMsg.ToID != nil {
-			msg.To = *dbMsg.ToID
-		}
-
-		if dbMsg.RoomID != nil {
-			msg.RoomID = *dbMsg.RoomID
-		}
-
-		if dbMsg.RoomName != nil {
-			msg.RoomName = *dbMsg.RoomName
-		}
-
-		messages = append(messages, msg)
+func toDomainMessage(dbMsg model.Message) domain.Message {
+	msg := domain.Message{
+		ID:           dbMsg.MessageID,
+		Type:         domain.MessageType(dbMsg.Type),
+		From:         dbMsg.FromID,
+		FromNickname: dbMsg.FromNickname,
+		Content:      dbMsg.Content,
+		Time:         dbMsg.CreatedAt,
 	}
 
-	return messages
+	if dbMsg.ToID != nil {
+		msg.To = *dbMsg.ToID
+	}
+
+	if dbMsg.RoomID != nil {
+		msg.RoomID = *dbMsg.RoomID
+	}
+
+	if dbMsg.RoomName != nil {
+		msg.RoomName = *dbMsg.RoomName
+	}
+
+	return msg
 }
 
 func (s *MessageService) GetRoomHistory(

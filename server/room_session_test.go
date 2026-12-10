@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 
+	"IM-system/internal/connection"
 	"IM-system/internal/domain"
 	"IM-system/internal/protocol"
 	"IM-system/room"
@@ -206,5 +208,43 @@ func TestOfflineThenExplicitLeave(t *testing.T) {
 	}
 	if _, ok := r.Users[a2.ID]; ok {
 		t.Fatal("account still present after explicit leave")
+	}
+}
+
+// Public room counts must update even for a browser that hasn't joined the room.
+func TestRoomListChangeReachesWebObservers(t *testing.T) {
+	s := NewServer("", 0, nil, nil, nil, testMessagePublisher{})
+	s.roomRepo = &memoryRoomRepository{}
+	observer := user.NewUser(connection.NewWSConnection(nil), 1, "observer", "")
+	member := newRoomTestSession(2)
+	s.Online(observer)
+	s.Online(member)
+	expectEvent := func() {
+		t.Helper()
+		select {
+		case raw := <-observer.C:
+			var event struct {
+				Type   string
+				UserID int64 `json:"user_id"`
+			}
+			if err := json.Unmarshal([]byte(raw), &event); err != nil || event.Type != "rooms_changed" || event.UserID != 2 {
+				t.Fatalf("unexpected room list event: %s", raw)
+			}
+		default:
+			t.Fatal("missing room list change")
+		}
+	}
+	room, err := s.CreateRoomForUser(context.Background(), member.ID, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectEvent()
+	s.LeaveRoomH(2, room.ID)
+	expectEvent()
+	s.JoinRoom(member, room.ID)
+	expectEvent()
+	s.JoinRoom(member, room.ID)
+	if len(observer.C) != 0 {
+		t.Fatal("duplicate join emitted a room list change")
 	}
 }

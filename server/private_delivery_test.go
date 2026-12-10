@@ -18,7 +18,7 @@ func TestPrivateChatDeliveryResult(t *testing.T) {
 		want           string
 	}{
 		{name: "offline", want: "用户当前不在线"},
-		{name: "all queues full", fullTargets: 2, want: "私聊发送失败，请稍后重试"},
+		{name: "all queues full", fullTargets: 2, want: "私聊消息已受理，等待对方同步"},
 		{name: "partial enqueue", fullTargets: 1, readyTargets: 1, want: "私聊消息已进入发送队列"},
 		{name: "all enqueued", readyTargets: 2, want: "私聊消息已进入发送队列"},
 		{name: "service error", readyTargets: 1, missingProfile: true, want: "私聊发送失败，请稍后重试"},

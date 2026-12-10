@@ -39,6 +39,7 @@ func RegisterRoutes(
 	api.GET("/online-users", h.OnlineUsers)
 	api.GET("/rooms/:room/history", h.RoomHistory)
 	api.GET("/private/:user/history", h.PrivateHistory)
+	api.PUT("/private/:user/messages/:transaction", h.SendPrivateTransaction)
 
 	api.POST("/rooms", h.CreateRoom)
 	api.PUT("/me/nickname", h.Rename)

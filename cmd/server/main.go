@@ -14,7 +14,6 @@ import (
 	"IM-system/internal/auth"
 	"IM-system/internal/config"
 	"IM-system/internal/database"
-	"IM-system/internal/domain"
 	"IM-system/internal/httpserver"
 	"IM-system/internal/logger"
 	"IM-system/internal/message"
@@ -98,11 +97,7 @@ func run() error {
 	consumerDone := make(chan struct{})
 	go func() {
 		defer close(consumerDone)
-		consumerErr <- consumer.Run(consumeCtx, func(ctx context.Context, msg domain.Message) error {
-			dbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			return messageService.Persist(dbCtx, msg)
-		})
+		consumerErr <- runMessageConsumer(consumeCtx, consumer, cfg.MQ, db, messageService, s)
 	}()
 	defer func() {
 		stopConsumer()
@@ -166,7 +161,7 @@ func run() error {
 	case <-quit.Done():
 		return nil
 	case err := <-consumerErr:
-		// 基础版本不自动重试；退出服务，避免消费者已停而业务继续无声积压。
+		// 临时数据库故障在消费协程内恢复，其他消费错误仍由主程序处理。
 		return fmt.Errorf("message consumer stopped: %w", err)
 
 	case err := <-tcpErr:

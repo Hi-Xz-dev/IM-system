@@ -42,8 +42,11 @@
 | PUT | `/api/me/nickname` | 当前登录用户改名，JSON 为 `{"name":"新昵称"}` |
 | GET | `/api/rooms/:room/history` | 当前成员可查看房间最近 20 条消息 |
 | GET | `/api/private/:user/history` | 与指定用户的最近 20 条私聊消息 |
+| PUT | `/api/private/:user/messages/:transaction` | 以事务 ID 幂等发送私聊，JSON 字段为 `content` |
 
 查询已加入的房间、入房、退房和改名均使用 JWT 中的用户身份。私聊历史的 `:user` 表示对方用户。原路径 `/api/users/:user/rooms`、`/api/user/:user` 和 `/api/rooms/:room/members/:user` 保留为兼容入口，操作对象仍由 JWT 决定。
+
+私聊发送的 `:transaction` 为 32 位小写十六进制字符串，由客户端在首次发送前生成。同一登录账号重试时，复用原事务 ID、接收者和内容。服务端返回原消息及其 `id`。同一账号使用同一事务 ID 发送不同内容或发给不同接收者时返回 `409`。接收者离线时也可以发送。成功响应表示消息已写入 MySQL，首次写入后服务端尝试实时推送。客户端可用私聊历史补拉，并用 `id` 合并实时消息与历史。旧的 `to` 命令仍支持原有的 RabbitMQ 发布流程。
 
 登录后可以列出和加入公开房间。HTTP、TCP 和 WebSocket 都要求当前账号已入房才能查看成员和历史，历史默认返回最近 20 条，包含入房前的消息。主动退房或账号所有端离线后，须重新加入才能查看。HTTP 对未入房返回 403，对不存在的房间返回 404。
 
@@ -54,6 +57,8 @@
 TCP 连接地址为 `127.0.0.1:8080`，每条命令以换行结束；WebSocket 地址为 `ws://127.0.0.1:8081/ws`，每条命令作为一条文本消息发送。
 
 连接后的第一条消息必须为 `auth|<token>`，其中 token 由 HTTP 登录接口获取。
+
+创建房间、账号首次加入或主动退出时，所有在线 WebSocket 客户端会收到 `{"type":"rooms_changed","user_id":2}`。客户端重新查询 `/api/rooms` 获取最新人数；当 `user_id` 为自己的账号时，同时刷新 `/api/me/rooms`。重新连接并认证成功后也应读取最新列表。
 
 | 命令 | 格式 |
 | --- | --- |

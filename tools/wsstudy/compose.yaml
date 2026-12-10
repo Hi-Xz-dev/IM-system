@@ -1,0 +1,9 @@
+services:
+  im:
+    ports: !reset []
+  study:
+    build:
+      context: .
+      target: build
+    network_mode: service:im
+    entrypoint: ["go", "run", "./tools/wsstudy"]

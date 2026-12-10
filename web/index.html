@@ -197,6 +197,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
             </template>
           </div>
         </div>
+        <div v-if="!historyOpen && pendingInChat.length" class="history-tools" aria-live="polite">
+          <div v-for="item in pendingInChat" :key="item.transaction">
+            <span class="history-note">{{ item.content }} · {{ item.status }}</span>
+            <button v-if="item.retry" class="btn btn-s btn-o" @click="sendPrivate(item)">重试</button>
+          </div>
+        </div>
         <div v-if="!historyOpen" class="inp">
           <input v-model="mi" :placeholder="inh" @keyup.enter="snd" :disabled="!canSend" aria-label="聊天消息">
           <button class="btn btn-p" @click="snd" :disabled="!canSend">发送</button>
@@ -225,6 +231,9 @@ createApp({setup(){
   const ch=ref('public'),mi=ref(''),ms=ref([]),bx=ref(null),tab=ref('rooms');
   const rms=ref([]),ol=ref([]),mro=ref([]),nr=ref(''),re=ref('');
   const showSidebar=ref(false);
+  const pendingPrivate=ref([]);
+  const privateHistoryHeads=new Map();
+  let privateSyncRequest=0;
   const historyOpen=ref(false),historyBusy=ref(false),historyError=ref('');
   const historyItems=ref([]),historyCursor=ref(''),historyBox=ref(null);
 
@@ -251,7 +260,11 @@ createApp({setup(){
     return '发送到 '+cht.value+'...';
   });
   const fmsgs=computed(()=>ms.value.filter(msg=>msg.ck===ch.value));
-  watch(ch,closeHistory,{flush:'sync'});
+  const pendingInChat=computed(()=>pendingPrivate.value.filter(item=>'pv:'+item.peer===ch.value));
+  watch(ch,()=>{
+    closeHistory();
+    syncPrivate();
+  },{flush:'sync'});
   watch(canViewHistory,allowed=>{if(!allowed)closeHistory()});
 
   // helpers
@@ -314,7 +327,7 @@ createApp({setup(){
       const oldHeight=historyBox.value?.scrollHeight||0;
       const oldTop=historyBox.value?.scrollTop||0;
       const page=body.data.slice().reverse();
-      historyItems.value=older?[...page,...historyItems.value]:page;
+      historyItems.value=uniqueMessages(older?[...page,...historyItems.value]:page);
       historyCursor.value=response.headers.get('X-Next-Cursor')||'';
       await nextTick();
       if(historyRequest===ctrl&&historyBox.value){
@@ -361,6 +374,7 @@ createApp({setup(){
     clearTimeout(ti);
     closeHistory();
     for(const key of ['im_token','im_nick','im_user_id'])sessionStorage.removeItem(key);
+    pendingPrivate.value=[];privateHistoryHeads.clear();privateSyncRequest++;
     on.value=false;me.value='';mi.value='';showSidebar.value=false;
     ms.value=[];rms.value=[];ol.value=[];mro.value=[];ch.value='public';wo.value=false;
   }
@@ -385,12 +399,18 @@ createApp({setup(){
     wo.value=true;
     sb.t='';
     la();
+    syncPrivate();
   }
   function hd(raw){
     if(!raw)return;
     // JSON 消息
     try{
       let msg=JSON.parse(raw);
+      if(msg.type==='rooms_changed'){
+        ldr();
+        if(String(msg.user_id)===me.value)ldm();
+        return;
+      }
       if(msg.type==='error'){
         ad('',msg.message,true,ch.value);
         return;
@@ -399,8 +419,11 @@ createApp({setup(){
         const target=msg.room_id ? 'room:'+msg.room_id : 'pv:'+msg.peer_id;
         if(msg.messages.length===0){ad('','暂无历史消息',true,target);return}
         for(const entry of msg.messages){
-          const time=new Date(entry.time).toLocaleTimeString();
-          ad('',`[${time}] ${entry.from_nickname}: ${entry.content}`,true,target);
+          if(msg.peer_id)showPrivate(entry);
+          else {
+            const time=new Date(entry.time).toLocaleTimeString();
+            ad('',`[${time}] ${entry.from_nickname}: ${entry.content}`,true,target,false,entry.id);
+          }
         }
         return;
       }
@@ -411,11 +434,10 @@ createApp({setup(){
         ad(msg.from_nickname,msg.content,false,'public',isMe(msg.from,msg.from_nickname));la();return;
       }
       if(msg.type==='private'){
-        const mine=isMe(msg.from,msg.from_nickname);
-        ad(msg.from_nickname,msg.content,false,'pv:'+(mine?msg.to:msg.from),mine);
+        showPrivate(msg);
         return;
       }
-      if(msg.type==='room'){ad(msg.from_nickname,msg.content,false,'room:'+msg.room_id,isMe(msg.from,msg.from_nickname));return}
+      if(msg.type==='room'){ad(msg.from_nickname,msg.content,false,'room:'+msg.room_id,isMe(msg.from,msg.from_nickname),msg.id);return}
       ad('',msg.content||raw,false,'public');
     }catch(e){
       // 兼容旧纯文本格式
@@ -435,34 +457,110 @@ createApp({setup(){
       ad('',raw,false,'public');
     }
   }
-  function ad(fr,tx,sy,ck,mine=false){
-    ms.value.push({fr,tx,sy,ck,mine});
+  function ad(fr,tx,sy,ck,mine=false,id,time){
+    if(id&&ms.value.some(entry=>entry.id===id))return;
+    ms.value.push({fr,tx,sy,ck,mine,id,time});
     if(ms.value.length>500)ms.value.shift();
     if(ck===ch.value&&!historyOpen.value)scrollChat();
   }
-  function snd(){
-    let t=mi.value.trim();if(!t||!canSend.value)return;
-    let cmd;
-    if(ch.value==='public')cmd=t;
-    else if(ch.value.startsWith('pv:')){
-      cmd='to|'+ch.value.replace('pv:','')+'|'+t;
-      ad(mn.value,t,false,ch.value,true);
+  function privateEntry(msg){
+    const mine=isMe(msg.from,msg.from_nickname);
+    return {id:msg.id,fr:msg.from_nickname,tx:msg.content,sy:false,
+      ck:'pv:'+(mine?msg.to:msg.from),mine,time:msg.time};
+  }
+  function showPrivate(msg){
+    const entry=privateEntry(msg);
+    ad(entry.fr,entry.tx,false,entry.ck,entry.mine,entry.id,entry.time);
+  }
+  function uniqueMessages(items){
+    const seen=new Set();
+    return items.filter(item=>{
+      if(!item.id)return true;
+      if(seen.has(item.id))return false;
+      seen.add(item.id);
+      return true;
+    });
+  }
+  async function syncPrivate(){
+    const seq=++privateSyncRequest,token=tk(),key=ch.value;
+    if(!wo.value||!key.startsWith('pv:'))return;
+    const peer=key.slice(3),anchor=privateHistoryHeads.get(peer),pages=[];
+    let cursor='';
+    try{
+      // With an earlier sync point, read past the latest page to fill a reconnect gap.
+      do {
+        const query=cursor?'?'+new URLSearchParams({before:cursor}):'';
+        const response=await request('GET','/api/private/'+peer+'/history'+query);
+        const body=await response.json();
+        if(seq!==privateSyncRequest||token!==tk()||!response.ok||body.code!==0)return;
+        pages.push(...body.data);
+        cursor=response.headers.get('X-Next-Cursor')||'';
+      }while(anchor&&cursor&&pages.length<500&&!pages.some(msg=>msg.id===anchor));
+      if(!pages.length)return;
+      privateHistoryHeads.set(peer,pages[0].id);
+      const fetched=pages.reverse().map(privateEntry);
+      const existing=ms.value.filter(item=>item.ck===key);
+      const combined=uniqueMessages([...fetched,...existing]);
+      combined.sort((a,b)=>(Date.parse(a.time)||0)-(Date.parse(b.time)||0));
+      ms.value=[...ms.value.filter(item=>item.ck!==key),...combined].slice(-500);
+      if(!historyOpen.value)scrollChat();
+    }catch(e){}
+  }
+  async function sendPrivate(item){
+    const token=tk();
+    item.status='发送中…';
+    item.retry=false;
+    try{
+      const path='/api/private/'+item.peer+'/messages/'+item.transaction;
+      const response=await request('PUT',path,{content:item.content},AbortSignal.timeout(8000));
+      const body=await response.json();
+      if(token!==tk())return;
+      if(!response.ok||body.code!==0){
+        item.retry=response.status>=500;
+        item.status=item.retry?'暂未确认发送结果':body.msg||'发送失败';
+        return;
+      }
+      showPrivate(body.data);
+      pendingPrivate.value=pendingPrivate.value.filter(other=>other.transaction!==item.transaction);
+    }catch(e){
+      if(token!==tk())return;
+      item.status='暂未确认发送结果';
+      item.retry=true;
     }
-    else cmd='room|'+activeRoom.value.ID+'|'+t;
-    ws.send(cmd);
+  }
+  function snd(){
+    const content=mi.value.trim();if(!content||!canSend.value)return;
+    if(ch.value.startsWith('pv:')){
+      const bytes=crypto.getRandomValues(new Uint8Array(16));
+      const transaction=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+      const item=reactive({transaction,peer:ch.value.slice(3),content,status:'发送中…',retry:false});
+      pendingPrivate.value.push(item);
+      sendPrivate(item);
+    }else{
+      const cmd=ch.value==='public'?content:'room|'+activeRoom.value.ID+'|'+content;
+      ws.send(cmd);
+    }
     mi.value='';
   }
 
   // data
   async function la(){await Promise.all([ldr(),ldo()]);await ldm()}
-  async function ldr(){const token=tk();try{let r=await api('GET','/api/rooms');if(token===tk()&&r.code===0)rms.value=r.data||[]}catch(e){}}
+  // 快速入退房会触发多次刷新，只采用最新请求，防止旧人数覆盖新人数。
+  let roomRequest=0,myRoomsRequest=0;
+  async function ldr(){
+    const token=tk(),seq=++roomRequest;
+    try{
+      const r=await api('GET','/api/rooms');
+      if(seq===roomRequest&&token===tk()&&r.code===0)rms.value=r.data||[];
+    }catch(e){}
+  }
   async function ldo(){const token=tk();try{let r=await api('GET','/api/online-users');if(token===tk()&&r.code===0)ol.value=r.data||[]}catch(e){}}
   async function ldm(){
-    const token=tk();
+    const token=tk(),seq=++myRoomsRequest;
     try{
       const response=await request('GET','/api/me/rooms');
       const body=await response.json();
-      if(token!==tk())return;
+      if(seq!==myRoomsRequest||token!==tk())return;
       if(body.code===0)mro.value=body.data||[];
       else if(response.status===404)mro.value=[];
     }catch(e){}
@@ -516,7 +614,7 @@ createApp({setup(){
     showSidebar,joinedRooms,activeRoom,isJoined,canViewHistory,canSend,openConversation,
     historyOpen,historyBusy,historyError,historyItems,historyCursor,historyBox,
     openHistory,closeHistory,loadHistory,formatMessageTime,
-    doLogin,doReg,out,snd,mkRoom,join,quit,doRename,la}
+    doLogin,doReg,out,snd,sendPrivate,pendingInChat,mkRoom,join,quit,doRename,la}
 }}).mount('#app');
 </script>
 </body>

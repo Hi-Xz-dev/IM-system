@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"testing"
 
 	"IM-system/internal/logger"
@@ -9,123 +8,71 @@ import (
 	"IM-system/user"
 )
 
-func startConsumer(ctx context.Context, u *user.User) {
-
-	go func() {
-
-		for {
-
-			select {
-
-			case msg := <-u.C:
-				_ = msg
-
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-}
-
-func createBenchmarkUsers(
-	ctx context.Context,
-	s *Server,
-	n int,
-) []*user.User {
-
-	users := make([]*user.User, 0, n)
-
-	for i := range n {
-		u := &user.User{
-			ID:          int64(i),
-			Nickname:    "user",
-			C:           make(chan string, 1000),
-			JoinedRooms: make(map[int64]struct{}),
-		}
-
-		startConsumer(
-			ctx,
-			u,
-		)
-
-		s.Profiles[u.ID] = &UserProfile{
-			ID:       u.ID,
-			Nickname: u.Nickname,
-		}
-
-		users = append(users, u)
-	}
-
-	return users
-}
-
-// 给1000人广播一次消息需要多少成本？
+// 衡量应用进程内向 1000 个连接队列广播的成本。
 func BenchmarkBroadcastMessage(b *testing.B) {
 	logger.Init()
-
-	ctx := b.Context()
-
-	s := NewServer(
-		"127.0.0.1",
-		8080,
-		nil,
-		nil,
-		nil,
-		testMessagePublisher{},
-	)
+	s := NewServer("127.0.0.1", 8080, nil, nil, nil, testMessagePublisher{})
 
 	const roomID int64 = 1
 	const roomName = "room1"
+	const recipientCount = 1000
 
-	users := createBenchmarkUsers(
-		ctx,
-		s,
-		1000,
-	)
+	s.AddRoom(room.NewRoom(roomID, roomName))
+	users := make([]*user.User, 0, recipientCount)
 
-	sender := users[0]
+	s.mapLock.Lock()
+	for i := range recipientCount {
+		// 保留生产代码的发送队列容量，用 nil 连接模拟接收端。
+		u := user.NewUser(nil, int64(i+1), "user", "")
+		// 同时登记在线连接和资料，再加入房间。直接更新成员关系以跳过入房通知。
+		s.onlineLocked(u, u.Nickname)
+		s.joinRoomUnsafe(u, roomID)
+		users = append(users, u)
+	}
+	roomUsers := s.getRoomUsersUnsafe(roomID)
+	s.mapLock.Unlock()
 
-	// 只做 benchmark setup，不走数据库
-	r := room.NewRoom(
-		roomID,
-		roomName,
-	)
-
-	s.AddRoom(r)
-
-	// sender 先加入
-	s.JoinRoom(
-		sender,
-		roomID,
-	)
-
-	// 其余用户加入
-	for i := 1; i < len(users); i++ {
-		s.JoinRoom(
-			users[i],
-			roomID,
-		)
+	if got := len(roomUsers); got != recipientCount {
+		b.Fatalf("room recipients = %d, want %d", got, recipientCount)
 	}
 
-	s.mapLock.RLock()
-
-	roomUsers := s.getRoomUsersUnsafe(
-		roomID,
-	)
-
-	s.mapLock.RUnlock()
-
-	for b.Loop() {
-		err := s.SendRoomMessage(
-			sender,
-			roomUsers,
-			roomID,
-			roomName,
-			"hello",
-		)
-
-		if err != nil {
+	sender := users[0]
+	send := func() {
+		b.Helper()
+		if err := s.SendRoomMessage(sender, roomUsers, roomID, roomName, "hello"); err != nil {
 			b.Fatal(err)
 		}
 	}
+	drain := func(expected int) {
+		b.Helper()
+		for _, u := range users {
+			// 群聊会记录单端入队错误，返回 nil 时仍须检查每个队列。
+			if got := len(u.C); got != expected {
+				b.Fatalf("user %d: queued messages = %d, want %d", u.ID, got, expected)
+			}
+			for range expected {
+				<-u.C
+			}
+		}
+	}
+
+	// 计时前试发一条，确保所有模拟连接（含发送者）都实际入队。
+	send()
+	drain(1)
+
+	batchSize := cap(sender.C)
+	pending := 0
+	for b.Loop() {
+		send()
+		pending++
+		if pending == batchSize {
+			// 每批填满队列后，暂停计时再校验和清空，避免模拟消费速度干扰结果。
+			b.StopTimer()
+			drain(pending)
+			pending = 0
+			b.StartTimer()
+		}
+	}
+	// b.Loop 结束时计时已停止，校验最后不足一批的消息。
+	drain(pending)
 }

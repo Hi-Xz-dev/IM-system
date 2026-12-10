@@ -7,6 +7,7 @@ import (
 	"IM-system/user"
 
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -166,6 +167,10 @@ func (s *Server) PrivateChat(sender *user.User, targetID int64, content string) 
 	if err := s.SendPrivateMessage(
 		sender, targetSessions, targetID, content,
 	); err != nil {
+		if errors.Is(err, errPrivateNotEnqueued) {
+			_ = s.SendSystemMessage(sender, "私聊消息已受理，等待对方同步")
+			return
+		}
 		logger.Log.Error(
 			"send private message failed",
 			"error",

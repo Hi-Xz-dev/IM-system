@@ -8,6 +8,7 @@ import (
 	"IM-system/room"
 	"IM-system/user"
 	"context"
+	"errors"
 
 	"fmt"
 	"strings"
@@ -76,6 +77,20 @@ func (s *Server) RoomHistory(
 	s.sendHistory(usr, protocol.HistoryResponse{RoomID: roomID, Messages: page.Messages})
 }
 
+// 房间列表对已登录用户可见；通知所有网页重新读取最新快照，包括还没入房的用户。
+func (s *Server) notifyRoomsChanged(userID int64) {
+	s.mapLock.RLock()
+	sessions := s.getOnlineSessionsUnsafe()
+	s.mapLock.RUnlock()
+
+	event := fmt.Sprintf(`{"type":"rooms_changed","user_id":%d}`, userID)
+	for _, session := range sessions {
+		if session.UsesWebSocket() {
+			_ = session.SendMsg(event)
+		}
+	}
+}
+
 // 加入房间
 func (s *Server) JoinRoom(usr *user.User, roomID int64) {
 	result, _ := s.joinRoomForUser(usr.ID, roomID)
@@ -107,6 +122,7 @@ func (s *Server) joinRoomForUser(userID, roomID int64) (string, bool) {
 
 	recipients := s.getRoomUsersUnsafe(roomID)
 	s.mapLock.Unlock()
+	s.notifyRoomsChanged(userID)
 
 	// 成员状态已更新。发布通知失败时记录日志，入房仍然成功。
 	if err := s.SendRoomMessage(sender, recipients, roomID, roomName, "加入房间"); err != nil {
@@ -144,6 +160,7 @@ func (s *Server) leaveRoomForUser(userID, roomID int64) (string, bool) {
 	s.leaveRoomUnsafe(sender, roomID)
 	recipients := s.getRoomUsersUnsafe(roomID)
 	s.mapLock.Unlock()
+	s.notifyRoomsChanged(userID)
 
 	if err := s.SendRoomMessage(sender, recipients, roomID, roomName, "离开房间"); err != nil {
 		logger.Log.Error("send room leave notification failed", "user_id", userID, "room_id", roomID, "error", err)
@@ -171,11 +188,12 @@ func (s *Server) CreateRoomForUser(ctx context.Context, userID int64, name strin
 		return nil, err
 	}
 	s.mapLock.Lock()
-	defer s.mapLock.Unlock()
 	s.Rooms[created.ID] = room.NewRoom(created.ID, created.Name)
 	if sessions := s.OnlineUsers[userID]; len(sessions) > 0 {
 		s.joinAccountRoomUnsafe(sessions[0], created.ID)
 	}
+	s.mapLock.Unlock()
+	s.notifyRoomsChanged(userID)
 	return created, nil
 }
 
@@ -229,6 +247,10 @@ func (s *Server) RoomChat(sender *user.User, roomID int64, content string) {
 		r.Name,
 		content,
 	); err != nil {
+		if errors.Is(err, errMessageStorageUnavailable) {
+			s.sendCommandError(sender, domain.CmdRoom, "message_storage_unavailable", "消息存储暂不可用，请稍后发送")
+			return
+		}
 		logger.Log.Error(
 			"send room message failed",
 			"error",

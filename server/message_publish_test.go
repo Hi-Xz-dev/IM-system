@@ -78,3 +78,23 @@ func TestMessagePublishRequiresPublisher(t *testing.T) {
 		t.Fatal("missing publisher must fail rather than silently skip persistence")
 	}
 }
+
+func TestMessagePublishingPausesDuringStorageOutage(t *testing.T) {
+	published := 0
+	publisher := testMessagePublisher{publish: func(context.Context, domain.Message) error {
+		published++
+		return nil
+	}}
+	s := NewServer("", 0, nil, nil, nil, publisher)
+	msg := domain.Message{ID: "test"}
+
+	s.SetMessageStorageUnavailable(true)
+	if err := s.publishMessage(msg); !errors.Is(err, errMessageStorageUnavailable) || published != 0 {
+		t.Fatalf("expected rejection before publishing, got %v, publishes=%d", err, published)
+	}
+
+	s.SetMessageStorageUnavailable(false)
+	if err := s.publishMessage(msg); err != nil || published != 1 {
+		t.Fatalf("expected publishing to resume, got %v, publishes=%d", err, published)
+	}
+}

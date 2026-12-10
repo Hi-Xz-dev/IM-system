@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 )
 
 type RoomRepository interface {
@@ -64,7 +65,8 @@ type Server struct {
 	//信息持久
 	messageService *message.MessageService
 	// 消息先由 MQ 确认接收，再异步落库。
-	messagePublisher MessagePublisher
+	messagePublisher          MessagePublisher
+	messageStorageUnavailable atomic.Bool
 }
 
 // 创建一个server接口

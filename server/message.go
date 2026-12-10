@@ -8,6 +8,7 @@ import (
 	"IM-system/user"
 
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -98,28 +99,30 @@ func (s *Server) SendPrivateMessage(
 		return err
 	}
 
-	data, err := protocol.EncodeMessage(msg)
-	if err != nil {
-		return fmt.Errorf("encode private message: %w", err)
-	}
-
-	sent := 0
-
-	for _, u := range targets {
-		if err := u.SendMsg(string(data)); err != nil {
-			logger.Log.Warn(
-				"send private message failed",
-				"target_id", u.ID,
-				"error", err,
-			)
-			continue
-		}
-		sent++
-	}
-	if sent == 0 {
-		return fmt.Errorf("all target sessions failed to enqueue message")
+	if s.enqueuePrivateMessage(msg, targets) == 0 {
+		return errPrivateNotEnqueued
 	}
 	return nil
+}
+
+var errPrivateNotEnqueued = errors.New("all target sessions failed to enqueue message")
+
+func (s *Server) enqueuePrivateMessage(msg domain.Message, targets []*user.User) int {
+	data, err := protocol.EncodeMessage(msg)
+	if err != nil {
+		logger.Log.Error("encode private message failed", "message_id", msg.ID, "error", err)
+		return 0
+	}
+	payload := string(data)
+	enqueued := 0
+	for _, u := range targets {
+		if err := u.SendMsg(payload); err != nil {
+			logger.Log.Warn("send private message failed", "target_id", u.ID, "error", err)
+			continue
+		}
+		enqueued++
+	}
+	return enqueued
 }
 
 // SendRoomMessage 房间消息

@@ -2,7 +2,7 @@
 
 基于 Go 的在线聊天室，支持 TCP、WebSocket 和 HTTP API，附带 Vue 3 网页。提供 JWT 登录、公聊、私聊、房间群聊和历史消息查询。Go 服务以单进程运行，MySQL 保存用户、房间和历史消息，RabbitMQ 负责房间消息与 TCP 私聊的异步写库。
 
-作者 [Xz](https://github.com/Hifang-xz)
+作者 [Xz](https://github.com/Hi-Xz-dev)
 
 ## Docker 快速启动
 
@@ -13,7 +13,7 @@ brew install git && brew install --cask docker-desktop
 ```
 
 ```bash
-git clone https://github.com/Hifang-xz/IM-system.git && ./IM-system/start.sh
+git clone https://github.com/Hi-Xz-dev/IM-system.git && ./IM-system/start.sh
 ```
 
 启动后可用两个账号测试聊天。TCP 端口为 `8080`，HTTP 和 WebSocket 端口为 `8081`。网页从 CDN 加载 Vue。[打开聊天页面](http://127.0.0.1:8081/web/) · [API 与 TCP / WebSocket 命令](docs/api.md)

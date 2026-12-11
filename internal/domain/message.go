@@ -15,15 +15,16 @@ const (
 )
 
 type Message struct {
-	ID           string      `json:"id"`
-	Type         MessageType `json:"type"`
-	From         int64       `json:"from"`
-	FromNickname string      `json:"from_nickname"`
-	To           int64       `json:"to,omitempty"`
-	RoomID       int64       `json:"room_id,omitempty"`
-	RoomName     string      `json:"room_name,omitempty"`
-	Content      string      `json:"content"`
-	Time         time.Time   `json:"time"`
+	ID                  string      `json:"id"`
+	Type                MessageType `json:"type"`
+	From                int64       `json:"from"`
+	FromNickname        string      `json:"from_nickname"`
+	To                  int64       `json:"to,omitempty"`
+	RoomID              int64       `json:"room_id,omitempty"`
+	RoomName            string      `json:"room_name,omitempty"`
+	Content             string      `json:"content"`
+	Time                time.Time   `json:"time"`
+	DeliverAfterPersist bool        `json:"deliver_after_persist,omitempty"`
 }
 
 func NewMessage(msgType MessageType, from int64, fromNickname, content string) Message {

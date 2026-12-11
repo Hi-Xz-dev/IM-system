@@ -46,7 +46,7 @@ func (s *Server) SendPrivateTransaction(ctx context.Context, senderID, targetID 
 		s.mapLock.RLock()
 		targets := append([]*user.User(nil), s.OnlineUsers[targetID]...)
 		s.mapLock.RUnlock()
-		s.enqueuePrivateMessage(stored, targets)
+		s.enqueueChatMessage(stored, targets)
 	}
 	return stored, nil
 }

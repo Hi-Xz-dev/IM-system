@@ -97,7 +97,7 @@ func run() error {
 	consumerDone := make(chan struct{})
 	go func() {
 		defer close(consumerDone)
-		consumerErr <- runMessageConsumer(consumeCtx, consumer, cfg.MQ, db, messageService, s)
+		consumerErr <- runMessageConsumer(consumeCtx, consumer, cfg.MQ, db, s)
 	}()
 	defer func() {
 		stopConsumer()

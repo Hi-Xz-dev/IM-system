@@ -99,7 +99,7 @@ func (s *Server) SendPrivateMessage(
 		return err
 	}
 
-	if s.enqueuePrivateMessage(msg, targets) == 0 {
+	if s.enqueueChatMessage(msg, targets) == 0 {
 		return errPrivateNotEnqueued
 	}
 	return nil
@@ -107,17 +107,17 @@ func (s *Server) SendPrivateMessage(
 
 var errPrivateNotEnqueued = errors.New("all target sessions failed to enqueue message")
 
-func (s *Server) enqueuePrivateMessage(msg domain.Message, targets []*user.User) int {
+func (s *Server) enqueueChatMessage(msg domain.Message, targets []*user.User) int {
 	data, err := protocol.EncodeMessage(msg)
 	if err != nil {
-		logger.Log.Error("encode private message failed", "message_id", msg.ID, "error", err)
+		logger.Log.Error("encode chat message failed", "message_id", msg.ID, "error", err)
 		return 0
 	}
 	payload := string(data)
 	enqueued := 0
 	for _, u := range targets {
 		if err := u.SendMsg(payload); err != nil {
-			logger.Log.Warn("send private message failed", "target_id", u.ID, "error", err)
+			logger.Log.Warn("enqueue chat message failed", "target_id", u.ID, "error", err)
 			continue
 		}
 		enqueued++
@@ -190,7 +190,10 @@ func (s *Server) broadcastSystemMessage(userID int64, nickname, content string) 
 		nickname,
 		content,
 	)
+	return s.broadcastMessage(msg)
+}
 
+func (s *Server) broadcastMessage(msg domain.Message) error {
 	data, err := protocol.EncodeMessage(msg)
 	if err != nil {
 		return fmt.Errorf("encode broadcast message: %w", err)

@@ -58,6 +58,18 @@ TCP 连接地址为 `127.0.0.1:8080`，每条命令以换行结束；WebSocket �
 
 连接后的第一条消息必须为 `auth|<token>`，其中 token 由 HTTP 登录接口获取。
 
+TCP 和 WebSocket 客户端可通过 `send` 命令使用事务 ID。每次新发送生成 32 位小写十六进制 ID，重试时保留原 ID、消息类型、目标和正文。正文可以含 `|`。
+
+| 用途 | 命令 |
+| --- | --- |
+| 公聊 | `send\|事务ID\|public\|0\|内容` |
+| 房间消息 | `send\|事务ID\|room\|房间ID\|内容` |
+| 私聊 | `send\|事务ID\|private\|用户ID\|内容` |
+
+服务端给发送连接回复 `send_result`。`transaction_id` 对应本次请求，`status` 为 `accepted`、`retry` 或 `rejected`。`accepted` 表示公聊已进入进程内广播队列，或房间、私聊消息已获 RabbitMQ 发布确认。`retry` 时可复用原事务 ID，`rejected` 表示请求被拒绝。实时投递沿用原消息格式。
+
+同发送者、同类型、同事务 ID 生成相同消息 ID。进程内保留最多 4096 条事务记录，完成后最多保留 5 分钟。公聊的判重依赖这份缓存。房间和 TCP 私聊的事务消息在 MQ 消费时用 MySQL 唯一索引判重，首次写入才尝试实时推送。缓存外的冲突由消费者记录并保留首次落库的版本。网页私聊仍用上面的 HTTP PUT，事务 ID 使用独立命名空间。
+
 创建房间、账号首次加入或主动退出时，所有在线 WebSocket 客户端会收到 `{"type":"rooms_changed","user_id":2}`。客户端重新查询 `/api/rooms` 获取最新人数；当 `user_id` 为自己的账号时，同时刷新 `/api/me/rooms`。重新连接并认证成功后也应读取最新列表。
 
 | 命令 | 格式 |

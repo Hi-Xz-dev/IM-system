@@ -15,6 +15,8 @@ import (
 func (s *Server) DoMessage(usr *user.User, msg string) {
 	cmd := protocol.Parse(msg)
 	switch cmd.Type {
+	case domain.CmdSend:
+		s.handleTransactionSend(usr, cmd.Args)
 	//用户查询当前在线人数
 	case domain.CmdWho:
 		s.handlerWho(usr)

@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,11 @@ func Parse(raw string) domain.Command {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return domain.Command{Type: domain.CmdUnknown, Raw: raw}
+	}
+
+	if strings.HasPrefix(raw, "send|") {
+		// The body may contain the protocol delimiter.
+		return domain.Command{Type: domain.CmdSend, Args: strings.SplitN(raw, "|", 5)[1:], Raw: raw}
 	}
 
 	parts := strings.Split(raw, "|")
@@ -54,3 +60,7 @@ func Parse(raw string) domain.Command {
 func ParseID(arg string) (int64, error) {
 	return strconv.ParseInt(arg, 10, 64)
 }
+
+var transactionIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+func ValidTransactionID(id string) bool { return transactionIDPattern.MatchString(id) }

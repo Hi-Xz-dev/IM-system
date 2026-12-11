@@ -200,7 +200,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
         <div v-if="!historyOpen && pendingInChat.length" class="history-tools" aria-live="polite">
           <div v-for="item in pendingInChat" :key="item.transaction">
             <span class="history-note">{{ item.content }} · {{ item.status }}</span>
-            <button v-if="item.retry" class="btn btn-s btn-o" @click="sendPrivate(item)">重试</button>
+            <button v-if="item.retry" class="btn btn-s btn-o" @click="submitSend(item)">重试</button>
           </div>
         </div>
         <div v-if="!historyOpen" class="inp">
@@ -231,7 +231,7 @@ createApp({setup(){
   const ch=ref('public'),mi=ref(''),ms=ref([]),bx=ref(null),tab=ref('rooms');
   const rms=ref([]),ol=ref([]),mro=ref([]),nr=ref(''),re=ref('');
   const showSidebar=ref(false);
-  const pendingPrivate=ref([]);
+  const pendingSends=ref([]);
   const privateHistoryHeads=new Map();
   let privateSyncRequest=0;
   const historyOpen=ref(false),historyBusy=ref(false),historyError=ref('');
@@ -260,7 +260,7 @@ createApp({setup(){
     return '发送到 '+cht.value+'...';
   });
   const fmsgs=computed(()=>ms.value.filter(msg=>msg.ck===ch.value));
-  const pendingInChat=computed(()=>pendingPrivate.value.filter(item=>'pv:'+item.peer===ch.value));
+  const pendingInChat=computed(()=>pendingSends.value.filter(item=>item.conversation===ch.value));
   watch(ch,()=>{
     closeHistory();
     syncPrivate();
@@ -374,7 +374,8 @@ createApp({setup(){
     clearTimeout(ti);
     closeHistory();
     for(const key of ['im_token','im_nick','im_user_id'])sessionStorage.removeItem(key);
-    pendingPrivate.value=[];privateHistoryHeads.clear();privateSyncRequest++;
+    for(const item of pendingSends.value)clearTimeout(item.timeout);
+    pendingSends.value=[];privateHistoryHeads.clear();privateSyncRequest++;
     on.value=false;me.value='';mi.value='';showSidebar.value=false;
     ms.value=[];rms.value=[];ol.value=[];mro.value=[];ch.value='public';wo.value=false;
   }
@@ -406,6 +407,18 @@ createApp({setup(){
     // JSON 消息
     try{
       let msg=JSON.parse(raw);
+      if(msg.type==='send_result'){
+        const item=pendingSends.value.find(entry=>entry.transaction===msg.transaction_id);
+        if(item){
+          clearTimeout(item.timeout);
+          if(msg.status==='accepted')removePendingSend(item);
+          else {
+            item.retry=msg.status==='retry';
+            item.status=msg.message||'发送失败';
+          }
+        }
+        return;
+      }
       if(msg.type==='rooms_changed'){
         ldr();
         if(String(msg.user_id)===me.value)ldm();
@@ -431,7 +444,7 @@ createApp({setup(){
         let isSysNotify=(msg.from===0&&msg.from_nickname==='系统');
         if(msg.content==='认证成功'&&isSysNotify){authenticated();return}
         if(isSysNotify){ad(msg.from_nickname,msg.content,true,ch.value);la();return}
-        ad(msg.from_nickname,msg.content,false,'public',isMe(msg.from,msg.from_nickname));la();return;
+        ad(msg.from_nickname,msg.content,false,'public',isMe(msg.from,msg.from_nickname),msg.id);la();return;
       }
       if(msg.type==='private'){
         showPrivate(msg);
@@ -521,25 +534,48 @@ createApp({setup(){
         return;
       }
       showPrivate(body.data);
-      pendingPrivate.value=pendingPrivate.value.filter(other=>other.transaction!==item.transaction);
+      removePendingSend(item);
     }catch(e){
       if(token!==tk())return;
       item.status='暂未确认发送结果';
       item.retry=true;
     }
   }
+  function removePendingSend(item){
+    clearTimeout(item.timeout);
+    pendingSends.value=pendingSends.value.filter(other=>other.transaction!==item.transaction);
+  }
+  function markPendingRetry(item,message){
+    clearTimeout(item.timeout);
+    item.status=message;
+    item.retry=true;
+  }
+  function submitSend(item){
+    if(item.kind==='private')return sendPrivate(item);
+    if(!wo.value||ws?.readyState!==WebSocket.OPEN){
+      markPendingRetry(item,'连接未就绪');
+      return;
+    }
+    clearTimeout(item.timeout);
+    item.status='发送中…';
+    item.retry=false;
+    try{
+      ws.send(['send',item.transaction,item.kind,item.peer,item.content].join('|'));
+      item.timeout=setTimeout(()=>markPendingRetry(item,'暂未确认发送结果'),8000);
+    }catch(e){
+      markPendingRetry(item,'暂未确认发送结果');
+    }
+  }
   function snd(){
     const content=mi.value.trim();if(!content||!canSend.value)return;
-    if(ch.value.startsWith('pv:')){
-      const bytes=crypto.getRandomValues(new Uint8Array(16));
-      const transaction=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
-      const item=reactive({transaction,peer:ch.value.slice(3),content,status:'发送中…',retry:false});
-      pendingPrivate.value.push(item);
-      sendPrivate(item);
-    }else{
-      const cmd=ch.value==='public'?content:'room|'+activeRoom.value.ID+'|'+content;
-      ws.send(cmd);
-    }
+    const bytes=crypto.getRandomValues(new Uint8Array(16));
+    const transaction=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+    const conversation=ch.value;
+    const kind=conversation==='public'?'public':conversation.startsWith('pv:')?'private':'room';
+    const peer=kind==='public'?0:kind==='private'?conversation.slice(3):activeRoom.value.ID;
+    const item=reactive({transaction,conversation,kind,peer,content,status:'发送中…',retry:false,timeout:null});
+    pendingSends.value.push(item);
+    submitSend(item);
     mi.value='';
   }
 
@@ -606,6 +642,7 @@ createApp({setup(){
   onUnmounted(()=>{
     const previous=ws;ws=null;previous?.close();
     clearTimeout(ti);
+    for(const item of pendingSends.value)clearTimeout(item.timeout);
     historyRequest?.abort();
     historyRequest=null;
   });
@@ -614,7 +651,7 @@ createApp({setup(){
     showSidebar,joinedRooms,activeRoom,isJoined,canViewHistory,canSend,openConversation,
     historyOpen,historyBusy,historyError,historyItems,historyCursor,historyBox,
     openHistory,closeHistory,loadHistory,formatMessageTime,
-    doLogin,doReg,out,snd,sendPrivate,pendingInChat,mkRoom,join,quit,doRename,la}
+    doLogin,doReg,out,snd,submitSend,pendingInChat,mkRoom,join,quit,doRename,la}
 }}).mount('#app');
 </script>
 </body>

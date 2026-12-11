@@ -1,138 +1,151 @@
 # IM System
 
-基于 Go 的即时通信项目，支持 TCP、WebSocket 和 HTTP API，附带 Vue 3 网页聊天界面。
+基于 Go 的在线聊天室，支持 TCP、WebSocket 和 HTTP API，附带 Vue 3 网页。提供 JWT 登录、公聊、私聊、房间群聊和历史消息查询。Go 服务以单进程运行，MySQL 保存用户、房间和历史消息，RabbitMQ 负责房间消息与 TCP 私聊的异步写库。
 
-作者 [Xz](https://github.com/Hi-Xz-dev)
+作者 [Xz](https://github.com/Hifang-xz)
 
-项目定位为在线聊天室：任意端加入或主动退房，同步同账号所有在线端；新端登录继承其他在线端的房间。单端断线不影响其他端，所有端离线后不保留成员身份，再登录需要重新加入。房间无人时保留，服务器启动时从数据库加载房间资料；暂不设置房主，也不保存永久成员关系。
+## Docker 快速启动
 
-每个连接有独立的发送队列，最多缓存 100 条消息。队列满时拒绝本次投递，持续拥塞 5 秒则关闭该连接。
-
-## 功能
-
-- 用户注册、登录与 JWT 认证
-- 公聊、私聊、房间创建与群聊
-- 同账号多端在线、在线用户查询与昵称修改
-- MySQL 用户、房间和消息持久化，以及聊天历史查询
-
-## 目录结构
-
-```text
-cmd/server/       服务启动入口
-gateway/         WebSocket 网关
-internal/         认证、配置、连接、协议、HTTP 接口、业务服务和数据库访问
-server/           聊天核心、用户会话、房间管理和消息分发
-user/             用户会话模型与消息发送队列
-room/             房间模型
-migrations/       数据库建表脚本
-web/              网页聊天界面
-docs/            HTTP 接口和通信命令说明
-```
-
-## Docker 一键启动
-
-### 1. 安装 Git 和 Docker
-
-macOS 用户可通过 [Homebrew](https://brew.sh/) 安装。Docker Desktop 自带 Compose。
+macOS 使用 Homebrew 安装 Git 和 Docker Desktop，安装后打开 Docker Desktop 完成首次设置。
 
 ```bash
 brew install git && brew install --cask docker-desktop
 ```
 
-安装后打开 Docker Desktop，完成首次设置。
-
-### 2. 下载并启动 IM System
-
 ```bash
-git clone https://github.com/Hi-Xz-dev/IM-system.git && ./IM-system/start.sh
+git clone https://github.com/Hifang-xz/IM-system.git && ./IM-system/start.sh
 ```
 
-启动成功后，打开 [聊天页面](http://127.0.0.1:8081/web/)。Go 服务、MySQL 和 RabbitMQ 由 Docker Compose 启动。
+启动后可用两个账号测试聊天。TCP 端口为 `8080`，HTTP 和 WebSocket 端口为 `8081`。网页从 CDN 加载 Vue。[打开聊天页面](http://127.0.0.1:8081/web/) · [API 与 TCP / WebSocket 命令](docs/api.md)
 
-在项目目录运行 `./start.sh --preview` 可以预览终端启动画面。
+首次启动会生成 `.env`，并在 MySQL 数据卷初始化时执行建表脚本。在项目目录运行以下命令。
 
-脚本首次运行自动生成 `.env`，后续启动沿用同一份密钥和密码。在已下载的 `IM-system` 目录中运行 `./start.sh` 即可再次启动。Docker Desktop 关闭时会尝试自动启动它。使用独立 Docker Engine 时，需确保当前用户能连接引擎。
+| 用途 | 命令 |
+| --- | --- |
+| 预览终端启动画面 | `./start.sh --preview` |
+| 修改代码后重建并启动 | `./start.sh --build` |
+| 查看 IM 日志 | `docker compose logs -f im` |
+| 停止服务并保留数据卷 | `docker compose down` |
 
-首次运行会构建镜像，之后沿用本地镜像。修改代码后，运行 `./start.sh --build` 更新镜像并启动。
+## 架构与消息链路
 
-Go 程序与网页资源打入同一镜像，MySQL 和 RabbitMQ 各自运行在独立容器。HTTP/WebSocket 使用本机 8081，原始 TCP 使用本机 8080；MySQL 和 RabbitMQ 通过 Compose 内部网络访问。
+![IM System 总体架构](IM架构.png)
 
-MySQL 的数据卷首次初始化时会自动执行 `migrations/` 下的 SQL。两项依赖通过健康检查后，Compose 才启动 IM 服务。运行 `docker compose logs -f im` 查看日志。[Docker Compose 启动顺序](https://docs.docker.com/compose/how-tos/startup-order/)
+房间资料在 MySQL 中保留，在线成员关系记录在 Go 服务中。同账号的在线端共享入房和主动退房状态，单端断线只清理当前连接。账号全部离线后，再登录需要重新入房。房间和私聊历史支持游标分页。[聊天室规则与历史接口](docs/api.md)
 
-在启动时使用的项目目录中运行以下命令，停止服务并保留数据库和队列数据。如果启动时设置了 `COMPOSE_PROJECT_NAME`，关闭时也要使用同一个名字。
+| 消息类型 | 事务 ID 发送链路 |
+| --- | --- |
+| 公聊 | Go 进程内判重后进入广播队列，向在线连接投递 |
+| 房间消息、TCP 私聊 | RabbitMQ 确认发布后由消费者写 MySQL，首次写入成功才尝试实时推送，消费处理成功后 ACK |
+| 网页私聊 | HTTP PUT 直接写 MySQL，首次写入尝试实时推送，重试返回原消息 |
+
+总架构图和慢连接图中的「发布确认后推送」对应兼容的 `room` 和 `to` 命令。上表和事务 ID 图展示 `send` 命令及网页私聊的流程。[发送与重试协议](docs/api.md#tcp--websocket-命令)
+
+## 关键设计
+
+### 慢连接隔离
+
+每条连接有独立写协程和容量为 100 的发送队列。队列满时拒绝本次投递，持续拥塞 5 秒关闭该连接。[千连接实验方法与结果](tools/wsstudy/README.md)
+
+<details>
+<summary>查看消息链路与慢连接图</summary>
+
+![独立发送队列和慢连接隔离](慢连接.png)
+
+</details>
+
+### 发送重试与幂等
+
+首次发送生成事务 ID，结果不确定时复用原 ID 重试。公聊依赖本进程的有界缓存，记录最多保留 5 分钟。房间和私聊用 MySQL 的 `message_id` 唯一索引判重。RabbitMQ 的发布确认表示代理已接收消息，实时投递由 Go 服务另行尝试。
+
+<details>
+<summary>查看事务 ID 流程图</summary>
+
+![公聊、房间消息和私聊的事务 ID 处理](事物ID.png)
+
+</details>
+
+### MySQL 临时故障与恢复
+
+消费者遇到临时写库错误时，在 15 秒内重试。超时后关闭消费者连接，让未 ACK 的消息回到 RabbitMQ 队列。服务每隔 5 秒探测 MySQL，恢复后重新消费。故障期间已有连接和公聊继续工作，新的 MQ 消息暂缓接收。
+
+<details>
+<summary>查看写库故障恢复图</summary>
+
+![MySQL 写库重试、队列保留与消费恢复](MySql故障.png)
+
+</details>
+
+### 房间成员快照
+
+广播在读锁内把会话指针复制到独立切片，解锁后逐个投递。已经取完快照的消息仍可能发给刚退房的在线连接。后续广播会重新读取成员。
+
+<details>
+<summary>查看广播与退房的并发时序</summary>
+
+![房间广播取快照后与主动退房并发](快照.png)
+
+</details>
+
+## 性能验证
+
+### 1000 个会话队列的广播基准
+
+一个发送端每轮向同房间的 1000 个模拟会话投递一条消息，包含发送端自己的会话。测试逐个检查入队数量，校验和清空队列在计时之外完成。计时衡量 Go 进程内的群发入队成本。
 
 ```bash
-docker compose down
+go test ./server -run '^$' -bench '^BenchmarkBroadcastMessage$' -benchmem -count=3
 ```
 
-单独构建 Go 服务镜像可执行 `docker build -t im-system:local .`。需要手动配置时可参考 `.env.example`。
+本机 Apple M4、Go 1.27.2，三次分别为 37.26、37.38 和 35.93 微秒/轮。[广播基准代码](server/message_benchmark_test.go)
 
-## 本机直接运行
+### 真实 WebSocket 慢连接实验
 
-准备 Go 1.26.3 或更高版本（见 `go.mod`）、MySQL 8 和 RabbitMQ（支持 quorum 队列）。以下命令均在项目根目录执行。
+脚本启动独立的 IM、MySQL 和 RabbitMQ，客户端通过 WebSocket 登录、入房和收消息。参数是连接总数，包含发送端。两轮分别让所有连接正常读取和让一个连接停止读取。[实验方法与逐端结果](tools/wsstudy/README.md)
 
-1. 创建数据库并按顺序导入表结构（已有表时无需重复执行）：
+```bash
+./tools/wsstudy/run.sh 1000
+```
 
-   ```bash
-   mysql -u root -p -e "CREATE DATABASE IF NOT EXISTS im_system CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-   mysql -u root -p im_system < migrations/001_create_users.sql
-   mysql -u root -p im_system < migrations/002_create_rooms.sql
-   mysql -u root -p im_system < migrations/003_create_messages.sql
-   ```
+1000 条真实连接的本机实测中，全部正常读取时，999 个接收端各收齐 800 条。停读轮中，998 个仍在读取的接收端有 993 个收齐，另外 5 个出现 EOF，该轮校验失败。[千连接原始输出](tools/wsstudy/results-1000.txt)
 
-2. 默认使用 `root`、空密码连接本地 MySQL。需要调整时可设置 `MYSQL_HOST`、`MYSQL_USER`、`MYSQL_PASSWORD` 和 `MYSQL_DATABASE`。TCP 和 HTTP 的监听地址可分别通过 `TCP_HOST` 和 `HTTP_HOST` 调整。JWT 密钥通过环境变量 `JWT_SECRET` 提供，至少 32 字节。使用 `openssl rand -hex 32` 生成随机密钥后，在启动服务的终端设置 `export JWT_SECRET='<替换为生成的随机密钥>'`。更换密钥后，旧 Token 将无法验证。
+## 本地开发与测试
 
-   其余默认配置如下：
+<details>
+<summary>使用本机 Go、MySQL 和 RabbitMQ 启动</summary>
 
-   | 配置 | 默认值 |
-   | --- | --- |
-   | TCP 地址 | `127.0.0.1:8080` |
-   | HTTP / WebSocket 地址 | `127.0.0.1:8081` |
-   | MySQL 地址 | `127.0.0.1:3306` |
-   | 数据库 | `im_system` |
-   | 数据库账号 / 密码 | `root` / 空密码 |
+需要 Go 1.26.3 或更高版本、MySQL 8 和支持 quorum 队列的 RabbitMQ。启动本地 MySQL 和 RabbitMQ 后，首次运行前按顺序建表。命令使用默认的本机 `root` 空密码配置。
 
-3. 启动 RabbitMQ，设置连接地址后启动 Go 服务（本地 Homebrew 安装可使用 `brew services start rabbitmq`）：
+```bash
+mysql -u root -e 'CREATE DATABASE IF NOT EXISTS im_system CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;'
+mysql -u root im_system < migrations/001_create_users.sql
+mysql -u root im_system < migrations/002_create_rooms.sql
+mysql -u root im_system < migrations/003_create_messages.sql
+```
 
-   ```bash
-   go mod download
-   export RABBITMQ_URL='amqp://guest:guest@127.0.0.1:5672/'
-   go run ./cmd/server
-   ```
+```bash
+export JWT_SECRET="$(openssl rand -hex 32)"
+export RABBITMQ_URL='amqp://guest:guest@127.0.0.1:5672/'
+go run ./cmd/server
+```
 
-4. 打开 [聊天页面](http://localhost:8081/web/)，注册并登录。可用两个标签页登录不同账号测试聊天。页面从 CDN 加载 Vue，需要联网。
+需要调整 MySQL 连接时，可设置 `MYSQL_HOST`、`MYSQL_USER`、`MYSQL_PASSWORD` 和 `MYSQL_DATABASE`。重新生成 `JWT_SECRET` 后需要重新登录。[服务配置](internal/config/config.go)
 
-## 消息处理与故障恢复
-
-网页私聊写入 MySQL 后确认发送。发送结果未知时可用同一个事务 ID 重试。打开私聊或重连后，网页会从历史补拉，并按消息 ID 去重。房间消息和旧 `to` 私聊命令先进入 RabbitMQ，消费者写库成功后再确认消费。
-
-运行时检测到 MySQL 连接故障或写库超时后，已有连接和公聊继续可用，新的 RabbitMQ 消息暂停接收。消费者先在 15 秒内重试写库，超时后让未确认的消息留在队列中，每隔 5 秒探测 MySQL，恢复后自动继续消费。
-
-## 测试
+</details>
 
 ```bash
 go test ./...
 go test -race ./...
-```
-
-可选的真实 MQ 集成测试使用专属临时队列，验证聊天发送、消费、幂等落库和 ACK，结束时删除测试队列与记录：
-
-```bash
 RABBITMQ_TEST_URL='amqp://guest:guest@127.0.0.1:5672/' go test ./server -run '^TestChatMQPersistence$' -v
 ```
 
-认证和消息仓储测试需要本地 MySQL，使用 `root` 空密码连接 `127.0.0.1:3306/im_system`，并需要提前建表；这些测试会写入并清理测试数据。
+数据库测试使用本机 `127.0.0.1:3306/im_system` 的 `root` 空密码配置，需要先建表。MQ 集成测试还需要本机 RabbitMQ。
 
-接口路径和 TCP / WebSocket 命令见 [接口与协议说明](docs/api.md)。
+## 目录与许可证
 
-### WebSocket 慢连接实验
-
-启动 Docker 后，在项目根目录运行以下命令，对比 100 个连接全部正常读取和其中一个连接停读时的消息实收率与延迟。[实验说明与结果](tools/wsstudy/README.md)
-
-```bash
-./tools/wsstudy/run.sh 100
-```
-
-## 许可证
+- `cmd/server` 服务入口与消息消费者
+- `gateway`、`server`、`user` WebSocket 网关、聊天逻辑和会话管理
+- `internal` API、认证、消息队列与数据库访问
+- `web`、`migrations`、`tools/wsstudy` 网页、建表脚本与慢连接实验
 
 [MIT](LICENSE)

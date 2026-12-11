@@ -3,19 +3,17 @@ package httpserver
 import (
 	"errors"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"IM-system/internal/connection"
 	"IM-system/internal/logger"
 	"IM-system/internal/message"
+	"IM-system/internal/protocol"
 	"IM-system/server"
 
 	"github.com/gin-gonic/gin"
 )
-
-var privateTransactionIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func (h *Handler) SendPrivateTransaction(c *gin.Context) {
 	senderID, ok := getUserID(c)
@@ -25,7 +23,7 @@ func (h *Handler) SendPrivateTransaction(c *gin.Context) {
 	}
 	targetID, err := strconv.ParseInt(c.Param("user"), 10, 64)
 	transactionID := c.Param("transaction")
-	if err != nil || targetID <= 0 || !privateTransactionIDPattern.MatchString(transactionID) {
+	if err != nil || targetID <= 0 || !protocol.ValidTransactionID(transactionID) {
 		c.JSON(http.StatusBadRequest, Fail("无效的用户或事务 ID"))
 		return
 	}

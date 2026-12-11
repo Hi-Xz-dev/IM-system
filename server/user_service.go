@@ -255,6 +255,7 @@ create|房间           创建房间
 join|房间             加入房间
 leave|房间            退出房间
 room|房间|消息        房间聊天
+send|事务ID|类型|目标|消息  可重试发送（public/room/private，公聊目标为 0）
 members|房间          房间成员
 history-private|用户ID 用户历史信息
 history-room|房间ID    房间历史信息

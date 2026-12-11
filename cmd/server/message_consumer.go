@@ -12,7 +12,6 @@ import (
 	"IM-system/internal/config"
 	"IM-system/internal/domain"
 	"IM-system/internal/logger"
-	"IM-system/internal/message"
 	"IM-system/internal/mq"
 	"IM-system/server"
 
@@ -27,11 +26,11 @@ const (
 
 var errStorageRetryExhausted = errors.New("message storage retry window exhausted")
 
-func runMessageConsumer(ctx context.Context, consumer *mq.Consumer, cfg config.MQConfig, db *sql.DB, messages *message.MessageService, im *server.Server) error {
+func runMessageConsumer(ctx context.Context, consumer *mq.Consumer, cfg config.MQConfig, db *sql.DB, im *server.Server) error {
 	unavailable := false
 	for {
 		err := consumer.Run(ctx, func(ctx context.Context, msg domain.Message) error {
-			return persistWithRetry(ctx, msg, messages.Persist, func(err error) {
+			return persistWithRetry(ctx, msg, im.PersistQueuedMessage, func(err error) {
 				if err != nil && !unavailable {
 					unavailable = true
 					im.SetMessageStorageUnavailable(true)

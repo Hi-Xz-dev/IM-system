@@ -16,6 +16,7 @@ const (
 	CmdMembers        CommandType = "members"
 	CmdHelp           CommandType = "help"
 	CmdPublic         CommandType = "public"
+	CmdSend           CommandType = "send"
 	CmdAuth           CommandType = "auth"
 	CmdPrivateHistory CommandType = "history-private"
 	CmdRoomHistory    CommandType = "history-room"
